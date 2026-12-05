@@ -44,7 +44,10 @@ TEXT = PageText(
         "Zoom on a phone. This application keeps the signed-in session; "
         "connecting does not change assistant permissions or booking approvals."
     ),
-    intro_html=("Connect Uber for <b>{label}</b>. Sign in to the Uber account you want this application to use."),
+    intro_html=(
+        "Connect Uber for <b>{label}</b>. Sign in to the exact Uber account you want this connection to use — "
+        "once connected, this connection stays linked to that Uber account."
+    ),
     button="Continue to Uber's sign-in",
     secure_host=r"(^|\.)uber\.com$",
     host_label="🔒 uber.com",
@@ -52,18 +55,21 @@ TEXT = PageText(
     notice="Use SMS, email code, or password — passkeys aren't available in this remote window.",
 ).with_outcomes(
     connected=(
-        "<p class=ok>✓</p><h1>Connection saved</h1><p>Your Uber sign-in is saved. You can close this page "
-        "and return to your assistant.</p>"
+        "<p class=ok>✓</p><h1>Connected</h1><p>Uber account <b>{rider}</b> is now saved for <b>{label}</b>. "
+        "You can close this page and return to your assistant.</p>"
     ),
     wrong_account=(
-        "<h1>That is a different Uber account</h1><p>Sign in to the Uber account already linked to this connection. "
-        "Disconnecting does not change which Uber account is linked.</p>"
+        "<h1>Wrong Uber account</h1><p>You signed in to a different Uber account than the one already linked to "
+        "<b>{label}</b>. Nothing was changed.</p>"
+        "<p>Sign in with the Uber account already linked to <b>{label}</b>. Disconnecting does not change which "
+        "Uber account is linked.</p>"
     ),
     in_use=(
-        "<h1>That Uber account is someone else's here</h1><p>It is already connected for another person on this "
-        "server. Sign in with your own Uber account.</p>"
+        "<h1>Uber account already in use</h1><p>That Uber account is already connected for another person on this "
+        "server, so it cannot be linked to <b>{label}</b>. Nothing was changed.</p>"
+        "<p>Sign in with your own Uber account instead.</p>"
     ),
-    expired="<h1>This link has expired</h1><p>Return to Connections to start a new Uber sign-in.</p>",
+    expired="<h1>This link has expired</h1><p>Return to Uber connections to start a new sign-in.</p>",
 )
 
 

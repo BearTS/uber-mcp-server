@@ -63,11 +63,20 @@ RUN curl --fail --silent --show-error --location \
       "noVNC-${NOVNC_VERSION}/vnc.html" \
  && rm /tmp/novnc.tar.gz
 
-# Locked dependencies first, so a code-only release reuses the Chrome layer.
+# Locked Patchright dependencies first, so signin-window and other Python login
+# dependency updates reuse the cached Patchright driver layer (pinned Google
+# Chrome stable is already cached above).
+COPY requirements-patchright.lock /tmp/requirements-patchright.lock
+RUN --mount=type=cache,target=/root/.cache/uv \
+    UV_CACHE_DIR=/root/.cache/uv uv pip install --system --compile-bytecode --require-hashes -r /tmp/requirements-patchright.lock \
+ && rm -f /tmp/requirements-patchright.lock
+
+# Remaining locked login dependencies (including signin-window) and managed Chrome policy.
 COPY requirements-login.lock /tmp/requirements-login.lock
-RUN uv pip install --system --compile-bytecode --require-hashes -r /tmp/requirements-login.lock \
+RUN --mount=type=cache,target=/root/.cache/uv \
+    UV_CACHE_DIR=/root/.cache/uv uv pip install --system --compile-bytecode --require-hashes -r /tmp/requirements-login.lock \
  && python -m signin_window.browser install-policy \
- && rm -rf /tmp/requirements-login.lock \
+ && rm -f /tmp/requirements-login.lock \
  && useradd --uid 1000 --home-dir /home/login --shell /usr/sbin/nologin login \
  && install -d -o 1000 -g 1000 -m 0700 /home/login
 
@@ -78,7 +87,8 @@ COPY scripts/embed-build-identity.py /tmp/embed-build-identity.py
 ARG VERSION
 ARG VCS_REF
 RUN python /tmp/embed-build-identity.py "$VERSION" "$VCS_REF"
-RUN uv pip install --system --compile-bytecode --no-deps . && rm -rf /app/src
+RUN --mount=type=cache,target=/root/.cache/uv \
+    UV_CACHE_DIR=/root/.cache/uv uv pip install --system --compile-bytecode --no-deps . && rm -rf /app/src
 
 RUN python -c "from pathlib import Path; import patchright; p = Path(patchright.__file__).parent / 'driver' / 'node'; p.unlink(); p.symlink_to('/usr/local/bin/browser-node')" \
  && python -m patchright --version

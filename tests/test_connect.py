@@ -17,7 +17,7 @@ from fixtures import uber as fx
 from signin_window import relay as relay_module
 from signin_window.client import STATIC, LoginBusy
 from signin_window.connections import SCRIPT_SOURCE
-from signin_window.oidc import OIDCConfig
+from signin_window.oidc import PAGE_HEADERS, OIDCConfig
 from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
@@ -182,7 +182,7 @@ def connection_action(client, action, **kwargs):
 def owner_link(client, account="second") -> str:
     browser_owner(client, account)
     link = tool(client, "uber_connect", account)
-    assert link["url"] == "https://example.com/uber/connections/"
+    assert link["url"] == "https://example.com/uber/"
     response = connection_action(client, "start", follow_redirects=False)
     assert response.status_code == 303
     return response.headers["location"].removeprefix("https://example.com/uber")
@@ -216,7 +216,7 @@ def test_the_link_is_for_the_callers_account_only(http, login):
     mine = tool(http, "uber_connect", "second")
     assert mine["account_id"] == "second" and mine["signed_in"] is False
     assert "expires_at" not in mine and "nothing else" in mine["next_step"]
-    assert mine["url"] == "https://example.com/uber/connections/"
+    assert mine["url"] == "https://example.com/uber/"
     assert FLOWS[-1].relay.links("second") == []
     assert tool(http, "uber_connect", "main")["account_id"] == "main"
     assert tool(http, "uber_connect")["error"]["code"] == "account_not_connected"
@@ -505,7 +505,7 @@ def test_missing_oidc_configuration_refuses_browser_startup(registry, login, mon
 
 def test_owner_pin_happens_on_deliberate_start_not_status(http, registry):
     control = registry.get("second").session.connection
-    assert http.get("/connections/").status_code == 200
+    assert http.get("/").status_code == 200
     assert http.get("/connections/status").status_code == 200
     assert control.read().get("owner") is None
     response = connection_action(http, "start", follow_redirects=False)
@@ -561,7 +561,8 @@ def test_disconnect_retains_history_and_reconnects_only_from_owner_page(http, re
     audit.write_text("synthetic audit\n")
     response = connection_action(http, "disconnect", follow_redirects=False)
     assert response.status_code == 303
-    assert tool(http, "uber_connect", "main")["url"] == "https://example.com/uber/connections/"
+    assert response.headers["location"] == "/uber/"
+    assert tool(http, "uber_connect", "main")["url"] == "https://example.com/uber/"
     assert ledger.read_text() == '{"synthetic":"history"}' and audit.read_text() == "synthetic audit\n"
     response = connection_action(http, "start", follow_redirects=False)
     path = response.headers["location"].removeprefix("https://example.com/uber")
@@ -579,7 +580,7 @@ def test_connect_mcp_link_does_not_replace_owner_attempt_or_mutate_controls(http
     accepted_controls = control.path.read_bytes()
     attempt = FLOWS[-1].relay.links("second")[0]
     for _ in range(10):
-        assert tool(http, "uber_connect", "second")["url"].endswith("/connections/")
+        assert tool(http, "uber_connect", "second")["url"] == "https://example.com/uber/"
     assert FLOWS[-1].relay.links("second") == [attempt]
     assert control.path.read_bytes() == accepted_controls
     assert login.closed == [] and len(login.started) == 1
@@ -595,8 +596,8 @@ def test_old_forms_cannot_replace_new_attempt_disconnect_it_or_resume_after_disc
     for action in ("start", "disconnect"):
         refused = connection_action(http, action, data={"revision": first}, follow_redirects=False)
         assert refused.status_code == 409
-        assert '<a href="/uber/connections/">Back to Uber connection</a>' in refused.text
-        assert http.get("/connections/").status_code == 200
+        assert '<a class="button" href="/uber/">Back to Uber connection</a>' in refused.text
+        assert http.get("/").status_code == 200
     assert connection_action(http, "disconnect", data={"revision": second}, follow_redirects=False).status_code == 303
     current = http.get("/connections/status").json()["revision"]
     assert current != second
@@ -609,7 +610,7 @@ def test_reconnect_can_be_resumed_from_home_while_backend_access_stays_disconnec
     connection_action(http, "disconnect", follow_redirects=False)
     connection_action(http, "start", follow_redirects=False)
     state = http.get("/connections/status").json()
-    home = http.get("/connections/").text
+    home = http.get("/").text
     assert state["state"] == "connecting" and "Continue sign-in" in home and "Start new sign-in" in home
     assert registry.get("second", allow_disconnected=True).session.connection.read()["state"] == "disconnected"
     # Starting a new sign-in from the connecting screen cleanly replaces the active attempt.
@@ -624,7 +625,7 @@ def test_connecting_status_surfaces_active_layout_label(http):
     assert state["state"] == "connecting"
     assert state["layout"] == "phone"
     assert state["label"] == "Sign-in in progress (mobile view)"
-    assert "Sign-in in progress (mobile view)" in http.get("/connections/").text
+    assert "Sign-in in progress (mobile view)" in http.get("/").text
 
 
 def test_start_new_signin_releases_single_slot_before_redirecting(http, login):
@@ -820,10 +821,10 @@ def test_another_owner_action_fails_promptly_while_lifecycle_cleanup_is_running(
 
 def test_signed_out_home_goes_straight_to_sign_in_and_an_unbound_person_is_refused_without_a_loop(http):
     http.cookies.clear()
-    home = http.get("/connections/", follow_redirects=False)
+    home = http.get("/", follow_redirects=False)
     assert home.status_code == 303 and home.headers["location"] == "/uber/connections/login"
     browser_owner(http, subject="subject-unbound")
-    refused = http.get("/connections/", follow_redirects=False)
+    refused = http.get("/", follow_redirects=False)
     assert refused.status_code == 403 and "This sign-in cannot manage an Uber connection." in refused.text
 
 
@@ -836,7 +837,7 @@ def test_owned_http_pages_keep_one_escaped_host_footer_and_form_policy(monkeypat
     build = BuildIdentity("uber", '1.2.3" <dev>', "a" * 40)
     monkeypatch.setattr(web_identity, "build_identity", lambda: build)
     http = request.getfixturevalue("http")
-    response = http.get("/connections/")
+    response = http.get("/")
     assert response.status_code == 200
     assert response.text.count('<footer id="connection-identity"') == 1
     assert 'data-service="uber"' in response.text
@@ -847,7 +848,7 @@ def test_owned_http_pages_keep_one_escaped_host_footer_and_form_policy(monkeypat
     assert response.headers["cache-control"] == "no-store"
     assert SCRIPT_SOURCE in response.headers["content-security-policy"]
     browser_owner(http, subject="synthetic-unbound")
-    refused = http.get("/connections/")
+    refused = http.get("/")
     assert refused.status_code == 403
     assert refused.text.count('<footer id="connection-identity"') == 1
 
@@ -897,3 +898,248 @@ def test_connections_preserves_host_identity_when_it_configures_the_relay(monkey
         assert response.headers["cache-control"] == "no-store"
     viewer = http.get(path + "/novnc/vnc.html")
     assert viewer.content == VNC_HTML.replace(b"</head>", relay_module.PASTE_TAG + b"\n</head>")
+
+
+# -- connection page structure, suite switcher, escaping -------------------------------------------------------------
+
+
+def _suite_json() -> str:
+    return json.dumps(
+        {
+            "name": "Example Suite",
+            "apps": [
+                {
+                    "label": "Uber",
+                    "url": "https://example.com/uber/",
+                    "section": "Accounts",
+                    "description": "Rides and reservations",
+                    "groups": ["mcp-test"],
+                    "endpoint": True,
+                },
+                {
+                    "label": "Shop",
+                    "url": "https://shop.example.com/",
+                    "section": "Accounts",
+                    "description": "Orders and basket",
+                    "groups": ["mcp-test"],
+                },
+            ],
+            "endpoint": {
+                "title": "Use with your assistant",
+                "url": "https://tools.example.com/all/mcp",
+            },
+        }
+    )
+
+
+def test_connection_pages_render_badges_forms_escaping_and_suite_switcher(http, login, registry, monkeypatch):
+    # Without SIGNIN_WINDOW_SUITE, no switcher is rendered.
+    home = http.get("/").text
+    assert 'class="badge warn">Sign-in needed</span>' in home
+    assert 'class="suite-switch"' not in home
+    assert 'action="/uber/connections/start"' in home
+    assert 'action="/uber/connections/disconnect"' in home
+    assert 'action="/uber/connections/logout"' in home
+    assert "first Uber account you sign in with becomes linked" in home
+
+    # Configure a suite directory and verify switcher + endpoint appear on signed-in pages.
+    from signin_window.connections import SuiteDirectory
+
+    portal = PORTALS[-1]
+    portal.auth.suite_directory = SuiteDirectory.from_json(_suite_json())
+
+    # 1. Connected state (main) with XSS-like owner name to verify escaping.
+    sid = secrets.token_urlsafe(32)
+    portal.auth.store.save(
+        sid,
+        {
+            "issuer": portal.config.oidc.issuer,
+            "sub": "subject-main",
+            "name": 'Alex <script>alert(1)</script> "Owner"',
+            "groups": ["mcp-test"],
+            "claims": {},
+            "expires": time.time() + 900,
+        },
+    )
+    http.cookies.set(portal.auth.cookie, sid)
+    connected = http.get("/").text
+    assert 'class="badge ok">Connected</span>' in connected
+    assert 'class="suite-switch"' in connected
+    assert 'href="https://shop.example.com/"' in connected
+    assert "https://tools.example.com/all/mcp" in connected
+    assert "<script>alert(1)</script>" not in connected
+    assert "Alex &lt;script&gt;alert(1)&lt;/script&gt; &quot;Owner&quot;" in connected
+    assert 'action="/uber/connections/start"' in connected
+    assert 'action="/uber/connections/disconnect"' in connected
+
+    # 2. Disconnected state (after disconnect on main).
+    rev = http.get("/connections/status").json()["revision"]
+    disconnected_post = connection_action(http, "disconnect", data={"revision": rev}, follow_redirects=False)
+    assert disconnected_post.status_code == 303 and disconnected_post.headers["location"] == "/uber/"
+    disconnected = http.get("/").text
+    assert 'class="badge">Disconnected</span>' in disconnected
+    assert 'action="/uber/connections/start"' in disconnected
+    assert 'action="/uber/connections/disconnect"' not in disconnected
+    assert "same Uber account previously linked" in disconnected
+
+    # 3. Connecting and saving states (second).
+    browser_owner(http, "second")
+    link_path = owner_link(http, "second")
+    assert http.post(f"{link_path}/start", json={"layout": "phone"}).status_code == 200
+    connecting = http.get("/").text
+    assert 'class="badge info">Sign-in in progress (mobile view)</span>' in connecting
+    assert "data-refresh" in connecting
+    assert f'href="https://example.com/uber{link_path}"' in connecting
+    assert 'action="/uber/connections/start"' in connecting
+
+    for lnk in FLOWS[-1].relay.links("second"):
+        lnk.state = "saving"
+    saving = http.get("/").text
+    assert 'class="badge info">Saving connection</span>' in saving
+    assert "data-refresh" in saving
+    for lnk in FLOWS[-1].relay.links("second"):
+        lnk.closed = True
+
+    # 4. Disconnecting state.
+    conn = registry.get("second", allow_disconnected=True).session.connection
+    current = conn.read()
+    conn.save({**current, "state": "disconnecting"})
+    disconnecting = http.get("/").text
+    assert 'class="badge warn">Access stopped</span>' in disconnecting
+    assert 'action="/uber/connections/disconnect"' in disconnecting
+    assert "Finish disconnecting" in disconnecting
+    conn.save({**current, "state": "active"})
+
+    # 5. Session invalid state.
+    second_settings = accounts.settings_for(registry.settings, "second")
+    second_settings.session_path.write_text("corrupt")
+    os.chmod(second_settings.session_path, 0o600)
+    invalid = http.get("/").text
+    assert 'class="badge bad">Action needed</span>' in invalid
+    assert "Saved session unreadable" in invalid
+    assert 'action="/uber/connections/disconnect"' in invalid
+    second_settings.session_path.unlink(missing_ok=True)
+
+    # 6. Recovery page (409 stale revision) keeps suite switcher.
+    recovery = connection_action(http, "start", data={"revision": "stale-rev"}, follow_redirects=False)
+    assert recovery.status_code == 409
+    assert 'class="badge warn">Action needed</span>' in recovery.text
+    assert 'class="suite-switch"' in recovery.text
+
+    # 7. Refused page (403 unbound owner) keeps suite switcher and bad badge.
+    browser_owner(http, subject="subject-unbound")
+    refused = http.get("/")
+    assert refused.status_code == 403
+    assert 'class="badge bad">No access</span>' in refused.text
+    assert 'class="suite-switch"' in refused.text
+    assert 'action="/uber/connections/logout"' in refused.text
+
+
+def test_canonical_root_home_redirects_legacy_paths_and_keeps_oidc_and_mcp(http, monkeypatch):
+    # GET / serves the canonical home page with full PAGE_HEADERS.
+    home = http.get("/", follow_redirects=False)
+    assert home.status_code == 200
+    for header, value in PAGE_HEADERS.items():
+        assert home.headers[header] == value, header
+
+    # Legacy GET /connections and GET /connections/ permanently redirect (308) to home with no-store.
+    for legacy in ("/connections", "/connections/"):
+        redirect = http.get(legacy, follow_redirects=False)
+        assert redirect.status_code == 308, legacy
+        assert redirect.headers["location"] == "/uber/", legacy
+        assert redirect.headers["cache-control"] == "no-store", legacy
+
+    # OIDC callback redirects (303) to canonical home (/uber/), not /uber/connections/.
+    portal = PORTALS[-1]
+    assert portal.auth.home == "/uber/"
+    now = time.time()
+    sid = secrets.token_urlsafe(32)
+    portal.auth.store.save_pending(sid, "synthetic", {"pending_expires": now + 600}, expires=now + 600)
+    http.cookies.set(portal.auth.cookie, sid)
+    monkeypatch.setattr(
+        portal.auth.client,
+        "authorize_access_token",
+        AsyncMock(
+            return_value={
+                "id_token": "synthetic-id-token",
+                "userinfo": {
+                    "iss": portal.config.oidc.issuer,
+                    "sub": "subject-second",
+                    "name": "Example owner",
+                    "groups": ["mcp-test"],
+                    "exp": now + 900,
+                    "auth_time": now,
+                },
+            }
+        ),
+    )
+    cb = http.get("/connections/callback?code=synthetic&state=synthetic", follow_redirects=False)
+    assert cb.status_code == 303 and cb.headers["location"] == "/uber/"
+
+    # POST /connections/disconnect PRG redirects (303) to canonical home.
+    rev = http.get("/connections/status").json()["revision"]
+    post = connection_action(http, "disconnect", data={"revision": rev}, follow_redirects=False)
+    assert post.status_code == 303 and post.headers["location"] == "/uber/"
+
+    # /mcp remains unaffected (works with bearer, 401 without bearer, no browser PAGE_HEADERS).
+    status = tool(http, "uber_status", "main")
+    assert status["account_id"] == "main" and status["sign_in_links"] is True
+    unauth = http.post(
+        "/mcp",
+        json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+        headers={"Accept": "application/json, text/event-stream", HEADER: "main"},
+    )
+    assert unauth.status_code == 401
+    assert "x-frame-options" not in unauth.headers
+
+
+def test_canonical_root_home_without_public_url_path_prefix(tmp_path, fake, login, monkeypatch):
+    if os.name == "nt":
+        pytest.skip("Hosted browser authentication requires POSIX private state")
+    monkeypatch.setenv("MCP_BEARER_TOKEN", TOKEN)
+    root_env = {**ENV, "UBER_PUBLIC_URL": "https://example.com"}
+    default = make_service(tmp_path, fake, **root_env)
+    accounts.add(default.settings, "second")
+    reg = Accounts(default)
+    config = ConnectionsConfig(
+        OIDCConfig(
+            issuer="https://id.example.com",
+            client_id="test-connections",
+            public_url="https://example.com",
+            state_dir=reg.settings.state_dir / "browser-sessions",
+            cookie_name="__Host-uber-connections",
+            required_group="mcp-test",
+            claim_names=(),
+        ),
+        {"subject-main": "main", "subject-second": "second"},
+    )
+    PORTALS.clear()
+    monkeypatch.setattr(server, "Connections", RecordedConnections)
+    app = server.create_server(reg, auth=require_bearer(), login=login, connections_config=config).http_app(
+        **server.HTTP_OPTIONS
+    )
+    with TestClient(app, base_url="https://example.com", headers={"Origin": "https://example.com"}) as client:
+        browser_owner(client, "second")
+        home = client.get("/", follow_redirects=False)
+        assert home.status_code == 200
+        for header, value in PAGE_HEADERS.items():
+            assert home.headers[header] == value, header
+        for legacy in ("/connections", "/connections/"):
+            redirect = client.get(legacy, follow_redirects=False)
+            assert redirect.status_code == 308 and redirect.headers["location"] == "/"
+            assert redirect.headers["cache-control"] == "no-store"
+        rev = client.get("/connections/status").json()["revision"]
+        post = connection_action(client, "disconnect", data={"revision": rev}, follow_redirects=False)
+        assert post.status_code == 303 and post.headers["location"] == "/"
+        assert tool(client, "uber_connect", "second")["url"] == "https://example.com/"
+
+
+def test_signin_viewer_outcomes_name_account_and_explain_refusals():
+    for key, expected in [
+        ("connected", "<b>{rider}</b>"),
+        ("wrong_account", "<b>{label}</b>"),
+        ("in_use", "<b>{label}</b>"),
+    ]:
+        assert expected in connect.TEXT.outcomes[key]
+    assert "<b>{label}</b>" in connect.TEXT.intro_html
+    assert "stays linked to that Uber account" in connect.TEXT.intro_html

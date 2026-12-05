@@ -65,7 +65,7 @@ HTTP_OPTIONS: dict[str, Any] = {
     # Reverse proxies and in-network health checks send Host headers like uber-mcp:8000; the bearer guards.
     "host_origin_protection": False,
 }
-UVICORN: dict[str, Any] = {"access_log": False}
+UVICORN: dict[str, Any] = {"access_log": False, "timeout_keep_alive": 65}
 
 INSTRUCTIONS = """\
 Uber rides for the signed-in rider: places, live prices, rides, reservations and trip history.
@@ -451,15 +451,13 @@ def create_server(
         config = connections_config or ConnectionsConfig.from_env(settings)
         portal = Connections(registry, client, config, oidc_transport=oidc_transport, flow_factory=ConnectFlow)
         flow = portal.flow
-        mcp._additional_http_routes.extend(
-            [Mount("/connections", app=portal.app()), Mount("/connect", app=portal.viewer_app())]
-        )
+        mcp._additional_http_routes.extend([*portal.routes(), Mount("/connect", app=portal.viewer_app())])
 
     def make_link(service: UberService) -> dict[str, Any]:
         if flow is None:
             raise UberError("connect_unavailable")
         return {
-            "url": settings.public_url.rstrip("/") + "/connections/",
+            "url": settings.public_url.rstrip("/") + "/",
             "account_id": service.account_id,
             "signed_in": bool(service.session.status().get("signed_in")),
             "next_step": "Give the person this link and nothing else; authenticate as the owner and choose Connect.",

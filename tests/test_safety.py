@@ -91,7 +91,7 @@ def test_money_tools_are_marked_destructive(service):
     tools = {t.name: t for t in asyncio.run(create_server(service).list_tools())}
     for name in ("uber_request_ride", "uber_cancel_ride", "uber_reserve_ride", "uber_cancel_reservation"):
         assert tools[name].annotations.destructive_hint is True and tools[name].annotations.read_only_hint is False
-    # uber_connect returns the static /connections/ URL without mutating server state: read-only and idempotent.
+    # uber_connect returns the static / URL without mutating server state: read-only and idempotent.
     link = tools["uber_connect"].annotations
     assert (
         link.read_only_hint is True

@@ -7,18 +7,20 @@ import json
 import os
 import re
 from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlsplit
 
 import anyio.to_thread
-from signin_window.connections import disconnect_confirmation, timestamp
+from signin_window.connections import badge, disconnect_confirmation
 from signin_window.connections import page as connection_page
 from signin_window.oidc import BrowserAuth, OIDCConfig
 from signin_window.state import PrivateStateBusyError, exclusive_lock
 from starlette.applications import Starlette
+from starlette.middleware import Middleware
 from starlette.requests import HTTPConnection
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
-from starlette.routing import Route
+from starlette.routing import Mount, Route
 
 from .accounts import valid_id
 from .config import ConfigError
@@ -77,11 +79,13 @@ class Connections:
         if config.oidc.state_dir.resolve() != (registry.settings.state_dir / "browser-sessions").resolve():
             raise ConfigError("Browser state must use this application's configured private state directory")
         self.prefix = urlsplit(config.oidc.public_url).path.rstrip("/")
+        self.home = self.prefix + "/"
         self.path = self.prefix + "/connections/"
         self.auth = BrowserAuth(
             config.oidc,
             **({"clock": clock} if clock else {}),
             transport=oidc_transport,
+            home="/",
             **identity_kwargs(BrowserAuth),
         )
         self.flow = flow_factory(
@@ -92,7 +96,7 @@ class Connections:
             **({"clock": clock} if clock else {}),
             # Every link is bound to the signed-in owner who just pressed Connect (authorize refuses any other), so
             # the window opens at once: the intro only matters for a link handed to someone.
-            text=replace(TEXT, reconnect=True, auto_start=True, return_url=self.path),
+            text=replace(TEXT, reconnect=True, auto_start=True, return_url=self.home),
         )
         self._pending_close: dict[str, list] = {}
         self._draining_accounts: set[str] = set()
@@ -225,11 +229,11 @@ class Connections:
             if action == "logout"
             else "secondary"
             if label in ("Reconnect", "Start new sign-in")
-            else "primary"
+            else ""
         )
+        cls = f' class="{kind}"' if kind else ""
         form = (
-            f'<form method=post action="{self.path}{action}">{field}'
-            f'<button class="{kind}">{html.escape(label)}</button></form>'
+            f'<form method=post action="{self.path}{action}">{field}<button{cls}>{html.escape(label)}</button></form>'
         )
         if action == "disconnect" and label.startswith("Disconnect"):
             return disconnect_confirmation(
@@ -239,6 +243,24 @@ class Connections:
                 "It does not cancel rides, delete booking history or change your booking limits.",
             )
         return form
+
+    @staticmethod
+    def _time_html(value: str | float | None) -> str:
+        try:
+            date = (
+                datetime.fromtimestamp(value, UTC) if isinstance(value, int | float) else datetime.fromisoformat(value)  # type: ignore[arg-type]
+            )
+            if date.tzinfo is None:
+                date = date.replace(tzinfo=UTC)
+            date = date.astimezone(UTC)
+        except (TypeError, ValueError, OverflowError, OSError):
+            return "Not recorded"
+        shown = f"{date.day} {date:%b %Y} at {date:%H:%M} UTC"
+        return f'<time datetime="{date.isoformat()}">{shown}</time>'
+
+    def _facts(self, rows: list[tuple[str, str]]) -> str:
+        items = "".join(f"<dt>{html.escape(label)}</dt><dd>{value}</dd>" for label, value in rows)
+        return f'<dl class="facts">{items}</dl>'
 
     @staticmethod
     async def expected_revision(request):
@@ -257,68 +279,213 @@ class Connections:
     async def index(self, request):
         if self.auth.identity(request) is None:
             return RedirectResponse(self.path + "login", status_code=303)
+        suite = self.auth.suite(request)
         person = self.identity(request)
         if person is None:  # signed in, but no Uber connection here is theirs: sending them to sign-in would loop
-            return HTMLResponse(
-                self.page(
-                    "Uber connection",
-                    "<p>This sign-in cannot manage an Uber connection. Sign in with another account, "
-                    "or ask your administrator to check access.</p>" + self.form("logout", "Sign out of Connections"),
-                ),
-                status_code=403,
+            body = (
+                '<section class="panel hero"><div class="card-head"><h2>Access not configured</h2>'
+                + badge("No access", "bad")
+                + "</div><p>This sign-in cannot manage an Uber connection.</p>"
+                '<p class="muted">Sign in with another account, or ask your administrator to check access.</p>'
+                '<div class="actions">' + self.form("logout", "Sign out") + "</div></section>"
             )
+            return HTMLResponse(self.page("Uber", body, suite=suite), status_code=403)
         state = self.status(person)
-        if state["state"] == "connecting":
-            controls = (
+        control = self.registry.get(person["account"], allow_disconnected=True).session.connection.read()
+        rider_linked = bool(control.get("rider"))
+        account_name = state.get("account")
+        escaped_account = html.escape(account_name) if account_name else ""
+        disconnect_block = (
+            self.form("disconnect", "Disconnect Uber", revision=state["revision"])
+            if state["state"] not in ("disconnected", "disconnecting")
+            else ""
+        )
+        callout = (
+            '<div class="callout info"><p>Connecting Uber does not give an assistant permission to use it '
+            "or change booking limits and confirmations.</p></div>"
+        )
+        logout_row = '<div class="actions">' + self.form("logout", "Sign out") + "</div>"
+        kind = state["state"]
+        if kind == "connected":
+            hero = (
+                '<section class="panel hero"><div class="card-head"><h2>Uber account</h2>'
+                + badge("Connected", "ok")
+                + "</div>"
+                + (f"<p><b>Rider {escaped_account}</b></p>" if escaped_account else "<p><b>Connected</b></p>")
+                + '<p class="muted">Ready for rides, trip status and reservations. '
+                "Uber access is checked when used.</p>"
+                '<div class="actions">'
+                + self.form("start", "Reconnect", revision=state["revision"])
+                + "</div></section>"
+            )
+            rows = [("Uber account", f"Rider {escaped_account}" if escaped_account else "Connected")]
+            if state.get("saved_at"):
+                rows.append(("Saved", self._time_html(state["saved_at"])))
+            rows.append(
+                ("Last checked", self._time_html(state["verified_at"]) if state.get("verified_at") else "When used")
+            )
+            rows.append(("Signed in as", html.escape(person["name"])))
+            details = f"<article><h2>Connection details</h2>{self._facts(rows)}{disconnect_block}</article>"
+            body = hero + details + callout + logout_row
+        elif kind == "connecting":
+            if escaped_account:
+                lead = f"<p>Reconnecting <b>Rider {escaped_account}</b>.</p>"
+                sub = "Sign in with the same Uber account. This page updates automatically."
+            elif rider_linked:
+                lead = "<p>Sign in with the same Uber account already linked to this connection.</p>"
+                sub = "A different Uber account will be refused. This page updates automatically."
+            else:
+                lead = "<p>Sign in to the Uber account you want to link to this connection.</p>"
+                sub = "This page updates automatically while you sign in."
+            hero = (
+                '<section class="panel hero"><div class="card-head"><h2>Finish signing in to Uber</h2>'
+                + badge(state["label"], "info")
+                + f'</div>{lead}<p class="muted">{sub}</p><div class="actions">'
                 f'<a class="button" href="{html.escape(state["url"], quote=True)}">Continue sign-in</a>'
                 + self.form("start", "Start new sign-in", revision=state["revision"])
+                + "</div></section>"
             )
-        elif state["state"] == "saving":
-            controls = "<p>You can close this page while the connection is saved.</p>"
-        elif state["state"] == "disconnecting":
-            controls = self.form("disconnect", "Finish disconnecting", revision=state["revision"])
-        elif state["state"] == "session_invalid":
-            controls = (
-                "<p>The saved Uber session could not be read. Disconnect Uber first or ask your administrator to "
-                "check the session key, then reconnect.</p>"
+            rows = [
+                ("Uber account", f"Rider {escaped_account}" if escaped_account else "Pending sign-in"),
+                ("Signed in as", html.escape(person["name"])),
+            ]
+            details = f"<article><h2>Connection details</h2>{self._facts(rows)}{disconnect_block}</article>"
+            body = hero + details + callout + logout_row
+        elif kind == "saving":
+            hero = (
+                '<section class="panel hero"><div class="card-head"><h2>Saving your Uber connection</h2>'
+                + badge("Saving connection", "info")
+                + "</div><p>Verifying your Uber sign-in and saving the connection.</p>"
+                '<p class="muted">You can close this page while the connection is saved.</p></section>'
             )
-        else:
-            controls = self.form(
-                "start", "Reconnect" if state["state"] == "connected" else "Connect", revision=state["revision"]
+            rows = [
+                ("Uber account", f"Rider {escaped_account}" if escaped_account else "Checking…"),
+                ("Signed in as", html.escape(person["name"])),
+            ]
+            details = f"<article><h2>Connection details</h2>{self._facts(rows)}{disconnect_block}</article>"
+            body = hero + details + callout + logout_row
+        elif kind == "disconnecting":
+            hero = (
+                '<section class="panel hero"><div class="card-head"><h2>Finish disconnecting Uber</h2>'
+                + badge("Access stopped", "warn")
+                + "</div><p>Access to Uber has been stopped, but cleanup did not finish.</p>"
+                '<p class="muted">Select Finish disconnecting to clear the saved session. '
+                "Rides, booking history and limits are not affected.</p>"
+                '<div class="actions">'
+                + self.form("disconnect", "Finish disconnecting", revision=state["revision"])
+                + "</div></section>"
             )
-        if state["state"] not in ("disconnected", "disconnecting"):
-            controls += self.form("disconnect", "Disconnect Uber", revision=state["revision"])
-        account = state.get("account") or (
-            "Your Uber account will appear after sign-in"
-            if state["state"] in ("connecting", "saving")
-            else "No Uber account connected"
-        )
-        body = (
-            f"<p class=muted>Signed in to Connections as {html.escape(person['name'])}</p><article><h2>Uber</h2>"
-            f"<p role=status>{html.escape(state['label'])}</p>"
-            f"<p>{html.escape(account)}</p>"
-            + (timestamp(state["saved_at"], label="Saved") if state.get("saved_at") else "")
-            + (timestamp(state["verified_at"]) if state.get("verified_at") else "")
-            + "<p>Uber access is checked when used.</p>"
-            + controls
-            + "</article>"
-            "<p class=muted>Connecting Uber does not give an assistant permission to use it or change "
-            "booking limits and confirmations.</p>" + self.form("logout", "Sign out of Connections")
-        )
+            body = hero + logout_row
+        elif kind == "session_invalid":
+            hero = (
+                '<section class="panel hero"><div class="card-head"><h2>Saved session unreadable</h2>'
+                + badge("Action needed", "bad")
+                + "</div><p>The saved Uber session could not be read.</p>"
+                '<p class="muted">Disconnect Uber first or ask your administrator to check the session key, '
+                "then reconnect.</p></section>"
+            )
+            details = (
+                "<article><h2>Disconnect and start over</h2>"
+                "<p>Disconnecting clears the unreadable session file without cancelling rides or changing "
+                f"booking history and limits.</p>{disconnect_block}</article>"
+            )
+            body = hero + details + logout_row
+        elif kind == "disconnected":
+            if rider_linked:
+                lead = "<p>This application can no longer use your Uber account.</p>"
+                sub = (
+                    "Your booking history and limits were kept. Reconnecting requires the same Uber account "
+                    "previously linked to this connection."
+                )
+                acct_fact = "Linked account (disconnected)"
+            else:
+                lead = "<p>This application is not connected to Uber.</p>"
+                sub = "Your booking history and limits are unchanged."
+                acct_fact = "Not connected"
+            hero = (
+                '<section class="panel hero"><div class="card-head"><h2>Uber is disconnected</h2>'
+                + badge("Disconnected", "neutral")
+                + f'</div>{lead}<p class="muted">{sub}</p><div class="actions">'
+                + self.form("start", "Connect", revision=state["revision"])
+                + "</div></section>"
+            )
+            rows = [("Uber account", acct_fact), ("Signed in as", html.escape(person["name"]))]
+            details = f"<article><h2>Connection details</h2>{self._facts(rows)}</article>"
+            body = hero + details + callout + logout_row
+        else:  # sign_in_needed
+            first_adoption = not escaped_account and not rider_linked
+            if first_adoption:
+                heading = "Connect your Uber account"
+                lead = "<p>No Uber account is connected yet.</p>"
+                sub = (
+                    "Sign in to the Uber account you want this connection to use. The first Uber account you "
+                    "sign in with becomes linked to this connection."
+                )
+            else:
+                heading = "Sign in to Uber again"
+                lead = (
+                    f"<p><b>Rider {escaped_account}</b> needs a fresh sign-in.</p>"
+                    if escaped_account
+                    else "<p>Your linked Uber account needs a fresh sign-in.</p>"
+                )
+                sub = (
+                    "Sign in with the same Uber account already linked to this connection. "
+                    "A different Uber account will be refused."
+                )
+            hero = (
+                f'<section class="panel hero"><div class="card-head"><h2>{heading}</h2>'
+                + badge("Sign-in needed", "warn")
+                + f'</div>{lead}<p class="muted">{sub}</p><div class="actions">'
+                + self.form("start", "Connect", revision=state["revision"])
+                + "</div></section>"
+            )
+            if first_adoption:
+                guide = (
+                    '<article><h2>How to connect</h2><ol class="steps">'
+                    "<li>Select <b>Connect</b> to open Uber’s sign-in window.</li>"
+                    "<li>Sign in to your own Uber account with your password or a code from Uber. "
+                    "Device passkeys are not available in the remote window.</li>"
+                    "<li>Return here when finished; the status updates on its own.</li>"
+                    f"</ol>{callout}{disconnect_block}</article>"
+                )
+                body = hero + guide + logout_row
+            else:
+                rows = [("Uber account", f"Rider {escaped_account}" if escaped_account else "Linked account")]
+                if state.get("saved_at"):
+                    rows.append(("Saved", self._time_html(state["saved_at"])))
+                if state.get("verified_at"):
+                    rows.append(("Last checked", self._time_html(state["verified_at"])))
+                rows.append(("Signed in as", html.escape(person["name"])))
+                details = f"<article><h2>Connection details</h2>{self._facts(rows)}{disconnect_block}</article>"
+                body = hero + details + callout + logout_row
         return HTMLResponse(
-            self.page("Uber connection", body, refresh=state["state"] in ("connecting", "saving")),
+            self.page(
+                "Uber",
+                body,
+                intro="Manage the Uber account your assistant uses for rides and reservations.",
+                refresh=kind in ("connecting", "saving"),
+                suite=suite,
+            ),
         )
 
     async def state(self, request):
         person = self.identity(request)
         return JSONResponse(self.status(person)) if person else Response("Sign-in required", status_code=401)
 
-    def recovery(self, message, *, status_code):
+    def recovery(self, message, *, status_code, request=None):
+        heading, label, tone = {
+            401: ("Sign-in expired", "Sign-in needed", "warn"),
+            409: ("Try again", "Action needed", "warn"),
+            429: ("Too many attempts", "Temporarily limited", "warn"),
+        }.get(status_code, ("Could not save change", "Unavailable", "bad"))
         body = (
-            f'<p>{html.escape(message)}</p><p><a href="{html.escape(self.path, quote=True)}">'
-            "Back to Uber connection</a></p>"
+            f'<article><div class="card-head"><h2>{heading}</h2>{badge(label, tone)}</div>'
+            f"<p>{html.escape(message)}</p>"
+            f'<div class="actions"><a class="button" href="{html.escape(self.home, quote=True)}">'
+            "Back to Uber connection</a></div></article>"
         )
-        return HTMLResponse(self.page("Uber connection", body), status_code=status_code)
+        suite = self.auth.suite(request) if request is not None else None
+        return HTMLResponse(self.page("Uber", body, suite=suite), status_code=status_code)
 
     @staticmethod
     def _link_still_open(link) -> bool:
@@ -337,6 +504,7 @@ class Connections:
             return self.recovery(
                 "Your Connections sign-in expired. Return to Uber connection to sign in again.",
                 status_code=401,
+                request=request,
             )
         if not self.auth.origin_ok(request):
             return Response("Request refused", status_code=403)
@@ -361,6 +529,7 @@ class Connections:
                             "The previous sign-in window is still closing. "
                             "Return to your Uber connection and wait a moment before starting a new sign-in.",
                             status_code=409,
+                            request=request,
                         )
                     self._pending_close.pop(account, None)
                     previous = self.flow.relay.links(account)
@@ -369,6 +538,7 @@ class Connections:
                             "A previous sign-in is still finishing. "
                             "Return to your Uber connection and wait a moment before trying again.",
                             status_code=409,
+                            request=request,
                         )
                     self._draining_accounts.add(account)
                     try:
@@ -388,6 +558,7 @@ class Connections:
                                 "The previous sign-in window is still closing. "
                                 "Return to your Uber connection and wait a moment before starting a new sign-in.",
                                 status_code=409,
+                                request=request,
                             )
                     finally:
                         self._draining_accounts.discard(account)
@@ -400,30 +571,37 @@ class Connections:
                 "This connection changed, or another action is still running. "
                 "Return to your Uber connection and check its status before trying again.",
                 status_code=409,
+                request=request,
             )
         except UberError as exc:
             if exc.code == "connect_limited":
                 return self.recovery(
                     "Too many sign-in attempts were started recently. Wait a few minutes before trying again.",
                     status_code=429,
+                    request=request,
                 )
             return self.recovery(
                 "We could not finish this change. "
                 "Return to your Uber connection and check its status before trying again.",
                 status_code=409 if operation == "start" else 503,
+                request=request,
             )
         except OSError:
             return self.recovery(
                 "We could not finish this change. "
                 "Return to your Uber connection and check its status before trying again.",
                 status_code=503,
+                request=request,
             )
-        return RedirectResponse(self.path, status_code=303)
+        return RedirectResponse(self.home, status_code=303)
+
+    async def redirect_home(self, _request):
+        return RedirectResponse(self.home, status_code=308, headers={"cache-control": "no-store"})
 
     def app(self):
         app = Starlette(
             routes=[
-                Route("/", self.index),
+                Route("/", self.redirect_home, methods=["GET"]),
                 Route("/status", self.state),
                 Route("/start", self.start, methods=["POST"]),
                 Route("/disconnect", self.disconnect, methods=["POST"]),
@@ -431,6 +609,13 @@ class Connections:
             ]
         )
         return self.auth.middleware(app)
+
+    def routes(self):
+        return [
+            Route("/", self.index, methods=["GET"], middleware=[Middleware(self.auth.middleware)]),
+            Route("/connections", self.redirect_home, methods=["GET"]),
+            Mount("/connections", app=self.app()),
+        ]
 
     def viewer_app(self):
         app, portal = self.flow.app(), self
@@ -449,9 +634,14 @@ class Connections:
 
         return protected
 
-    def page(self, title, body, *, refresh=False):
+    def page(self, title, body, *, intro="", refresh=False, suite=None):
         metadata = identity_kwargs(connection_page)
-        markup = connection_page(title, body, refresh=refresh, login_url=self.path + "login", **metadata)
+        extra = {}
+        if intro:
+            extra["intro"] = intro
+        if suite is not None:
+            extra["suite"] = suite
+        markup = connection_page(title, body, refresh=refresh, login_url=self.path + "login", **extra, **metadata)
         if metadata:
             return markup
         before, closing, after = markup.rpartition("</main>")

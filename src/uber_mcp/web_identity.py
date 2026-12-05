@@ -35,11 +35,9 @@ def legacy_footer() -> str:
     revision = html.escape(build.source_revision, quote=True)
     return (
         f'<footer id="connection-identity" class="muted" data-service="{service}" data-version="{version}" '
-        f'data-source-revision="{revision}" title="Source revision: {revision}" '
-        'style="font-size:.8rem;margin-top:1.5rem;user-select:text;overflow-wrap:anywhere">'
-        '<details style="border:0;margin:0;padding:0"><summary style="font-size:inherit;font-weight:400;'
-        'min-height:24px;padding:.2rem 0">'
+        f'data-source-revision="{revision}" title="Source revision: {revision}">'
+        "<details><summary>"
         f"Uber v{version} · {html.escape(build.source_revision[:12])}</summary>"
-        '<p style="margin:.25rem 0 0">Source revision</p>'
-        f'<code style="display:block;white-space:normal;user-select:all">{revision}</code></details></footer>'
+        "<p>Source revision</p>"
+        f"<code>{revision}</code></details></footer>"
     )

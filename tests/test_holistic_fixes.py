@@ -401,7 +401,7 @@ def test_connections_portal_invalid_session_and_expired_post(http, registry):
     browser_owner(http, "second")
     status = http.get("/connections/status").json()
     assert status["state"] == "session_invalid"
-    page = http.get("/connections/").text
+    page = http.get("/").text
     assert "Saved session unreadable" in page
     assert "Disconnect Uber" in page
     assert ">Connect<" not in page

@@ -192,7 +192,7 @@ async def run():
                         "callbackURLs": [origin + "/connections/callback"],
                         "isPublic": True,
                         "pkceEnabled": True,
-                        "launchURL": origin + "/connections/",
+                        "launchURL": origin + "/",
                     },
                 )
 
@@ -251,7 +251,7 @@ async def run():
                         yield
 
                 app = Starlette(
-                    routes=[Mount("/connections", app=portal.app()), Mount("/connect", app=portal.viewer_app())],
+                    routes=[*portal.routes(), Mount("/connect", app=portal.viewer_app())],
                     lifespan=lifespan,
                 )
                 servers.append(serve(app, ui_port))
@@ -303,17 +303,17 @@ async def run():
                                 await asyncio.sleep(0.25)
                             await context.clear_cookies()
                             print("PHASE: owner OIDC authentication", flush=True)
-                            await page.goto(origin + "/connections/")  # signed out: straight to sign-in
+                            await page.goto(origin + "/")  # signed out: straight to sign-in
                             for _ in range(6):
                                 await page.wait_for_timeout(500)
-                                if page.url == origin + "/connections/":
+                                if page.url == origin + "/":
                                     break
                                 button = page.get_by_role(
                                     "button", name=re.compile(r"^(Authenticate|Sign in|Allow|Authorize)$")
                                 )
                                 if await button.count() and await button.first.is_visible():
                                     await button.first.click()
-                            await page.wait_for_url(origin + "/connections/", timeout=20000)
+                            await page.wait_for_url(origin + "/", timeout=20000)
                             assert "Sign-in needed" in await page.content()
                             used = await cdp.send(
                                 "WebAuthn.getCredentials", {"authenticatorId": authenticator["authenticatorId"]}
@@ -355,8 +355,8 @@ async def run():
                         synthetic.publish.set()
                         await wait_for(lambda: accounts.settings_for(default.settings, "first").session_path.exists())
                         page = await first.new_page()
-                        await page.goto(origin + "/connections/")
-                        await page.get_by_text("Connection saved", exact=True).wait_for()
+                        await page.goto(origin + "/")
+                        await page.get_by_text("Connected", exact=True).wait_for()
                         assert "Synthetic browser" not in await page.content()
                         assert not accounts.settings_for(default.settings, "second").session_path.exists()
                         print("PASS: real viewer, reload, owner isolation and saving after page closure", flush=True)

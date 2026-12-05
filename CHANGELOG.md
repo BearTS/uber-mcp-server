@@ -1,5 +1,52 @@
 # Changelog
 
+## [0.8.2] - 2026-11-29
+
+### Fixed
+
+- Upgrade `signin-window[oidc]` to `>=0.17.1,<0.18` for 12-hour browser sessions, atomic per-state pending OIDC login tracking, and OIDC Back-Channel Logout (`/connections/backchannel-logout`).
+
+### Upgrade
+
+- Action required: None.
+- Rollback: compatible with 0.8.1.
+
+## [0.8.1] - 2026-11-27
+
+### Changed
+
+- Keep HTTP keep-alive connections open for 65 seconds in uvicorn (`timeout_keep_alive=65`) so reverse proxies can reuse idle upstream connections without closing races.
+
+### Upgrade
+
+- Action required: none.
+- Rollback: compatible with 0.8.0; saved sessions, account controls and configuration formats are unchanged.
+
+## [0.8.0] - 2026-11-27
+
+### Changed
+
+- Serve the browser home page at canonical root `/` using `signin-window` `0.15.0` (`BrowserAuth(..., home="/")`), while keeping OIDC (`/connections/login`, `/connections/callback`, `/connections/logout`), POST action routes, `/mcp`, and `/connect` unchanged.
+- Redirect legacy `GET /connections` and `GET /connections/` requests to `/` with `308 Permanent Redirect` (`Cache-Control: no-store`) and point post-action redirects and back links to `/`.
+
+### Upgrade
+
+- Action required: none. Existing Pocket ID client callbacks (`/connections/callback`) are unchanged; old `/connections/` bookmarks redirect automatically.
+- Rollback: compatible with `v0.7.0`.
+
+## [0.7.0] - 2026-11-27
+
+### Changed
+
+- Redesign the hosted Uber Connections pages on `signin-window` 0.13.0 with the shared component kit: a status card, account facts, connection steps, and matching dark and phone layouts. Routes, forms and revisions are unchanged.
+- Show the optional app switcher when `SIGNIN_WINDOW_SUITE` is configured.
+- The sign-in confirmation and wrong-account pages now name the connection and the masked Uber account.
+
+### Upgrade
+
+- Action required: none.
+- Rollback: compatible with 0.6.1; no storage, route or wire-format changes.
+
 ## [0.6.1] - 2026-11-24
 
 ### Fixed

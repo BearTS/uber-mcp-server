@@ -69,7 +69,14 @@ def gate_project(tmp_path):
         pytest.skip("the project gate requires bash")
     scripts = tmp_path / "scripts"
     scripts.mkdir()
-    for name in ("test.sh", "ci-log.py", "source-identity.py", "check-connections.sh", "check-portability.py"):
+    for name in (
+        "test.sh",
+        "ci-log.py",
+        "source-identity.py",
+        "check-connections.sh",
+        "check-portability.py",
+        "export-patchright-lock.py",
+    ):
         shutil.copy2(ROOT / "scripts" / name, scripts / name)
     venv = tmp_path / ".venv" / "bin"
     venv.mkdir(parents=True)
@@ -97,8 +104,11 @@ def gate_project(tmp_path):
         " shutil.copyfile(name, sys.argv[sys.argv.index('-o') + 1])\n"
     )
     uv.chmod(0o755)
-    for name in ("requirements-runtime.lock", "requirements-login.lock"):
-        (tmp_path / name).write_text("# synthetic locked runtime\n")
+    (tmp_path / "uv.lock").write_text('[[package]]\nname = "patchright"\nversion = "1.0.0"\n')
+    (tmp_path / "requirements-runtime.lock").write_text("# synthetic locked runtime\n")
+    synthetic_patchright = f"patchright==1.0.0 \\\n    --hash=sha256:{'0' * 64}\n"
+    (tmp_path / "requirements-login.lock").write_text(synthetic_patchright)
+    (tmp_path / "requirements-patchright.lock").write_text(synthetic_patchright)
     (tmp_path / "test_synthetic.py").write_text(
         'import os\ndef test_result():\n    assert os.environ.get("FAIL_CASE") != "1", "synthetic failure"\n'
     )

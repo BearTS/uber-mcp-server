@@ -82,15 +82,15 @@ commands and configure its caps separately.
 
 Register exactly `<UBER_PUBLIC_URL>/connections/callback` with the provider,
 enable PKCE and select the provider's client authentication method deliberately.
-Set the provider's application launch URL to `<UBER_PUBLIC_URL>/connections/`.
+Set the provider's application launch URL to `<UBER_PUBLIC_URL>/`.
 Use a dedicated browser origin for an independently trusted application; paths
 and cookie names alone do not isolate scripts running under the same origin.
 
 The reverse proxy must preserve Cookie, Set-Cookie and Origin, strip untrusted
 Authorization and account headers on browser routes, and forward only:
 
-- GET/HEAD `/connections/`, `/connections/status`, `/connections/login`,
-  `/connections/callback`.
+- GET/HEAD `/`, `/connections`, `/connections/`, `/connections/status`,
+  `/connections/login`, `/connections/callback`.
 - POST `/connections/start`, `/connections/disconnect`, `/connections/logout`.
 - The existing exact `/connect/<id>` page and state/viewer routes, POST start
   and cancel, and viewer WebSocket.

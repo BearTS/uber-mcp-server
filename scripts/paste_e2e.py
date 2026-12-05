@@ -167,7 +167,7 @@ async def main() -> int:
         await serve(Starlette(routes=[Mount("/uber", app=inner)], lifespan=lifespan), mcp_port)
 
         link = await asyncio.to_thread(ask_for_link, f"{base}/mcp")
-        assert link["account_id"] == "e2e" and link["url"] == f"{base}/connections/", link
+        assert link["account_id"] == "e2e" and link["url"] == f"{base}/", link
         print("link made for the caller's account")
 
         viewer = await pw.chromium.launch(channel="chrome", headless=True)
